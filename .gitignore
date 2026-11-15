@@ -1,0 +1,10 @@
+# Written by Claude Code when the mod loads; each machine makes its own
+.claude-plugin/types/
+
+# Pipeline handoff files written while the mod runs
+.agent-hub/
+
+node_modules/
+*.log
+.env
+.env.*

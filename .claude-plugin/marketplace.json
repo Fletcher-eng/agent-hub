@@ -1,0 +1,15 @@
+{
+  "name": "agent-hub",
+  "owner": { "name": "Agent Hub contributors" },
+  "description": "Mission control for Claude Code: every session and agent in one pane, planner-to-builder handoffs, cheaper-model routing, token tracking and a GitHub-linked library of your skills, plugins and MCP connectors",
+  "plugins": [
+    {
+      "name": "agent-hub",
+      "source": "./",
+      "description": "See every Claude Code session and agent in one pane, hand plans between agents, route easy jobs to cheaper models, track tokens, and browse your skills, plugins and connectors with GitHub links",
+      "version": "0.2.0",
+      "license": "MIT",
+      "keywords": ["claude-code", "claude-code-plugin", "dashboard", "agents", "model-routing", "skills", "mcp", "github"]
+    }
+  ]
+}
