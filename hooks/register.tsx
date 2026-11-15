@@ -985,7 +985,7 @@ export async function drawPane($: $, e: RenderInput<'Pane'>, act: PaneActions) {
           ◈ {tokens ? fmtTokens(fc.todayTokens) : '…'} tokens today
         </Text>
       </Box>
-      <Box marginTop={1} flexDirection="row" flexWrap="wrap" columnGap={1}>
+      <Box marginTop={1} flexDirection="row" flexWrap="wrap" columnGap={1} rowGap={1}>
         {tabButton('sessions', `Sessions ${sessions.filter(s => s.status !== 'idle').length}`, '1')}
         {tabButton('agents', `Agents ${workingHere + workingElsewhere}`, '2')}
         {tabButton('links', `Links ${openLinks}`, '3')}
@@ -1632,8 +1632,10 @@ export async function drawPane($: $, e: RenderInput<'Pane'>, act: PaneActions) {
           {reduce.briefWarn && amount('briefMaxTokens', 'over', '4k')}
           {toggle('outputCaps', 'Tell the model when a tool result was huge and how to ask for less')}
           {toggle('localOffload', 'Run summaries and digests on the local model (turn it on in Router)')}
-          {amount('budgetTokens', 'Daily token budget', 'none')}
-          {amount('budgetUsd', 'Daily $ budget', 'none')}
+          <Box flexDirection="column" rowGap={1} marginY={1}>
+            {amount('budgetTokens', 'Daily token budget', 'none')}
+            {amount('budgetUsd', 'Daily $ budget', 'none')}
+          </Box>
           <Text dimColor wrap="wrap">
             Costs are estimates from list prices in hooks/tokens.ts (PRICES), editable there. A subscription is billed differently.
           </Text>
@@ -1790,6 +1792,36 @@ export async function drawPane($: $, e: RenderInput<'Pane'>, act: PaneActions) {
     })
   }
 
+  // Minimized on the desktop app (a corner widget or the session rail): the
+  // counts alone, readable at a glance. Clicks may not reach a widget, so it
+  // holds no buttons; expanding it brings back the full pane.
+  if (e.props.placement === 'widget') {
+    const isRail = (e.props.anchoredEdges ?? []).length === 0
+    return (
+      <Box flexDirection="column" paddingX={1}>
+        <Text bold color="claude">
+          ✻ Agent Hub
+        </Text>
+        <Box flexDirection={isRail ? 'column' : 'row'} flexWrap="wrap" columnGap={2}>
+          <Text color="success" tabular>
+            ● {liveSessions} live
+          </Text>
+          <Text color={working ? 'success' : 'inactive'} tabular>
+            ◉ {working} working
+          </Text>
+          {openLinks > 0 && (
+            <Text color="claude" tabular>
+              ⇄ {openLinks} handoff{openLinks === 1 ? '' : 's'}
+            </Text>
+          )}
+          <Text color={fc.budgetShare !== undefined && fc.budgetShare >= 1 ? 'warning' : 'claude'} tabular>
+            ◈ {tokens ? fmtTokens(fc.todayTokens) : '…'} today
+          </Text>
+        </Box>
+      </Box>
+    )
+  }
+
   return (
     <Box flexDirection="column" paddingX={1}>
       {header}
@@ -1855,7 +1887,9 @@ export const register: Register = on => {
     })
     await registerAgents($).catch(() => {})
 
-    void $.ui.open({ id: PANE, title: TITLE })
+    // Starts minimized on the desktop app (a widget, in a corner or the session
+    // rail); the terminal and VS Code have no widgets and open it as usual.
+    void $.ui.open({ id: PANE, title: TITLE, placement: 'widget' })
     void scan($)
     void scanTokens($)
     void scanLibrary($)

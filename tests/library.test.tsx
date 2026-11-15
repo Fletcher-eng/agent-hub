@@ -166,3 +166,17 @@ test('the Library tab links everything, pins, adds links and searches GitHub', a
   expect(await ui.find({ key: 'tab-btw' })).toBeFalsy()
   await ui.unmount()
 })
+
+test('minimized to a widget, the pane shows only the counts', async ($, on) => {
+  const clock = engine(on, [])
+  await $.session.start({ cwd: 'C:\proj', surface: 'desktop', isInteractive: true })
+  await clock.settle()
+  const rail = await $.ui.mount({ ...PANE, surface: 'desktop', props: { ...PANE.props, placement: 'widget', anchoredEdges: [] } } as any)
+  expect(await rail.find({ type: 'Text', text: /Agent Hub/ })).toBeTruthy()
+  expect(await rail.find({ type: 'Text', text: /live$/ })).toBeTruthy()
+  expect(await rail.find({ key: 'tab-sessions' })).toBeFalsy()
+  await rail.unmount()
+  const full = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await full.find({ key: 'tab-sessions' })).toBeTruthy()
+  await full.unmount()
+})
