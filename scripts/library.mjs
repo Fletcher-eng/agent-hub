@@ -6,6 +6,8 @@
 //
 // kinds: plugin, mod, skill, connector, marketplace
 //
+// The package naming lives in ../hooks/connectors.ts (Node strips its types).
+//
 // It reads names, descriptions and source addresses only. MCP server settings
 // are read for the server's name, transport and package name: env values,
 // headers, arguments and URL paths or queries are never printed, since they
@@ -13,6 +15,8 @@
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+
+import { packageOf } from '../hooks/connectors.ts'
 
 const home = os.homedir()
 const claude = process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(home, '.claude')
@@ -255,37 +259,6 @@ await skillsIn(path.join(home, 'claude-skills-archive'), 'archived')
 
 // ------------------------------------------------------------ connectors (MCP servers)
 
-// Words a package runner takes before the package name.
-const RUNNER_WORDS = new Set(['exec', 'dlx', 'x', 'run', 'tool', 'create'])
-// Options known to take no value, so the argument after them can be the package.
-const BARE_FLAGS = new Set(['-y', '--yes', '-q', '--quiet', '--silent', '--offline', '--prefer-offline', '--no-install', '--'])
-
-/**
- * The package a stdio server runs, with a link to its registry page. Only the
- * first plain argument is ever read as a name, and only when nothing but
- * value-free options come before it: the argument after any other option may
- * be a key, so then the command alone is shown.
- */
-function packageOf(server) {
-  const cmd = path.basename(String(server.command ?? '')).replace(/\.(cmd|exe|bat)$/i, '').toLowerCase()
-  const args = Array.isArray(server.args) ? server.args.map(String) : []
-  const gh = args.map(githubRepo).find(Boolean)
-  if (gh) return { repo: gh, url: `https://github.com/${gh}` }
-  const isNode = cmd === 'npx' || cmd === 'bunx' || cmd === 'pnpm' || cmd === 'npm' || cmd === 'yarn'
-  const isPython = cmd === 'uvx' || cmd === 'pipx' || cmd === 'uv'
-  if (!isNode && !isPython) return { label: cmd }
-  let pkg
-  for (const a of args) {
-    if (BARE_FLAGS.has(a) || RUNNER_WORDS.has(a) || /^--[\w-]+=/.test(a)) continue
-    if (!a.startsWith('-')) pkg = a
-    break
-  }
-  if (!pkg || !/^(@[\w.-]+\/)?[\w.-]+(@[\w.^~-]+)?$/.test(pkg)) return { label: cmd }
-  const bare = pkg.replace(/(.)@[\w.^~-]+$/, '$1')
-  if (isNode) return { label: bare, url: `https://www.npmjs.com/package/${bare}` }
-  return { label: bare, url: `https://pypi.org/project/${bare}/` }
-}
-
 function addServer(name, server, source) {
   if (!server || typeof server !== 'object') return
   const transport = oneLine(typeof server.type === 'string' ? server.type : server.command ? 'stdio' : server.url ? 'http' : '?').slice(0, 20)
@@ -298,7 +271,7 @@ function addServer(name, server, source) {
       detail = `${transport} · ${new URL(server.url).host}`
     } catch {}
   } else {
-    const p = packageOf(server)
+    const p = packageOf(server.command, server.args)
     url = p.url
     repo = p.repo
     if (p.label) detail = `${transport} · ${p.label}`
