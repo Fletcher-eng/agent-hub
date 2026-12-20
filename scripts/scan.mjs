@@ -172,7 +172,8 @@ async function main() {
   try {
     projects = await fs.readdir(projectsDir)
   } catch {
-    process.stdout.write(JSON.stringify({ scannedAt: now, sessions: [], error: 'no projects folder' }))
+    // A fresh install has no sessions yet: an empty list, not an error.
+    process.stdout.write(JSON.stringify({ scannedAt: now, total: 0, sessions: [], btw: [] }))
     return
   }
   const files = []
