@@ -15,9 +15,18 @@ import os from 'node:os'
 import path from 'node:path'
 
 const home = os.homedir()
+const claude = process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(home, '.claude')
 const cwd = process.argv[2] || process.cwd()
 const items = []
 const seen = new Set()
+
+// Whatever goes wrong, the pane still gets one JSON answer: what was found so far, and why it stopped.
+const fail = err => {
+  process.stdout.write(JSON.stringify({ at: Date.now(), items, error: String(err?.message ?? err) }))
+  process.exit(0)
+}
+process.on('uncaughtException', fail)
+process.on('unhandledRejection', fail)
 
 async function readJson(p) {
   try {
@@ -42,6 +51,10 @@ async function dirs(p) {
     return []
   }
 }
+
+const isRecord = v => Boolean(v) && typeof v === 'object' && !Array.isArray(v)
+const record = v => (isRecord(v) ? v : {})
+const list = v => (Array.isArray(v) ? v : [])
 
 const oneLine = s => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, 300)
 
@@ -111,14 +124,14 @@ async function gitRemote(dir, stop) {
 
 // ------------------------------------------------------------ plugins
 
-const settings = (await readJson(path.join(home, '.claude', 'settings.json'))) ?? {}
-const enabled = settings.enabledPlugins ?? {}
-const known = (await readJson(path.join(home, '.claude', 'plugins', 'known_marketplaces.json'))) ?? {}
-const installed = (await readJson(path.join(home, '.claude', 'plugins', 'installed_plugins.json')))?.plugins ?? {}
+const settings = record(await readJson(path.join(claude, 'settings.json')))
+const enabled = record(settings.enabledPlugins)
+const known = record(await readJson(path.join(claude, 'plugins', 'known_marketplaces.json')))
+const installed = record((await readJson(path.join(claude, 'plugins', 'installed_plugins.json')))?.plugins)
 
 const catalogs = {}
 for (const [name, mk] of Object.entries(known)) {
-  const src = mk?.source ?? {}
+  const src = record(mk?.source)
   const url = src.url ?? (src.repo ? `https://github.com/${src.repo}` : undefined)
   const repo = githubRepo(url) ?? (src.source === 'github' ? src.repo : undefined)
   add({
@@ -132,7 +145,7 @@ for (const [name, mk] of Object.entries(known)) {
     install: repo ? `/plugin marketplace add ${repo}` : undefined,
   })
   const loc = mk?.installLocation
-  if (loc) catalogs[name] = (await readJson(path.join(loc, '.claude-plugin', 'marketplace.json')))?.plugins ?? []
+  if (typeof loc === 'string' && loc) catalogs[name] = list((await readJson(path.join(loc, '.claude-plugin', 'marketplace.json')))?.plugins)
 }
 
 /** Where a plugin's code lives, from its marketplace entry. */
@@ -153,10 +166,11 @@ function entryLink(entry, mkRepo) {
 
 const pluginDirs = []
 for (const [id, raw] of Object.entries(installed)) {
-  const entry = Array.isArray(raw) ? raw[0] : raw
+  const entry = record(Array.isArray(raw) ? raw[0] : raw)
+  if (typeof entry.installPath !== 'string') entry.installPath = undefined
   const [name, mk] = id.split('@')
   const manifest = entry?.installPath ? await readJson(path.join(entry.installPath, '.claude-plugin', 'plugin.json')) : undefined
-  const catEntry = (catalogs[mk] ?? []).find(p => p.name === name)
+  const catEntry = (catalogs[mk] ?? []).find(p => p?.name === name)
   const mkRepo = items.find(i => i.id === `marketplace:${mk}`)?.repo
   const repoField = typeof manifest?.repository === 'string' ? manifest.repository : manifest?.repository?.url
   const fromEntry = entryLink(catEntry, mkRepo)
@@ -179,7 +193,7 @@ for (const [id, raw] of Object.entries(installed)) {
 
 // ------------------------------------------------------------ mods (dev folders)
 
-const modRoots = [path.join(home, '.claude', 'dev-mods')]
+const modRoots = [path.join(claude, 'dev-mods')]
 const extra = (process.env.CLAUDE_CODE_PLUGIN_DIRS ?? '').split(path.delimiter).filter(Boolean)
 const modDirs = []
 for (const root of modRoots) for (const s of await dirs(root)) for (const m of await dirs(path.join(root, s))) modDirs.push(path.join(root, s, m))
@@ -188,7 +202,7 @@ for (const d of extra) modDirs.push(d)
 const newest = new Map()
 for (const dir of modDirs) {
   const manifest = await readJson(path.join(dir, '.claude-plugin', 'plugin.json'))
-  if (!manifest?.name) continue
+  if (!isRecord(manifest) || typeof manifest.name !== 'string' || !manifest.name) continue
   const stat = await fs.stat(dir).catch(() => undefined)
   const prev = newest.get(manifest.name)
   if (!prev || (stat?.mtimeMs ?? 0) > prev.mtime) newest.set(manifest.name, { dir, manifest, mtime: stat?.mtimeMs ?? 0 })
@@ -234,30 +248,47 @@ async function skillsIn(root, source, inherit) {
   }
 }
 
-await skillsIn(path.join(home, '.claude', 'skills'), 'installed')
+await skillsIn(path.join(claude, 'skills'), 'installed')
 await skillsIn(path.join(cwd, '.claude', 'skills'), 'project')
 for (const p of pluginDirs) await skillsIn(path.join(p.dir, 'skills'), `plugin ${p.name}`, p)
 await skillsIn(path.join(home, 'claude-skills-archive'), 'archived')
 
 // ------------------------------------------------------------ connectors (MCP servers)
 
-/** The package a stdio server runs, with a link to its registry page. */
+// Words a package runner takes before the package name.
+const RUNNER_WORDS = new Set(['exec', 'dlx', 'x', 'run', 'tool', 'create'])
+// Options known to take no value, so the argument after them can be the package.
+const BARE_FLAGS = new Set(['-y', '--yes', '-q', '--quiet', '--silent', '--offline', '--prefer-offline', '--no-install', '--'])
+
+/**
+ * The package a stdio server runs, with a link to its registry page. Only the
+ * first plain argument is ever read as a name, and only when nothing but
+ * value-free options come before it: the argument after any other option may
+ * be a key, so then the command alone is shown.
+ */
 function packageOf(server) {
   const cmd = path.basename(String(server.command ?? '')).replace(/\.(cmd|exe|bat)$/i, '').toLowerCase()
   const args = Array.isArray(server.args) ? server.args.map(String) : []
   const gh = args.map(githubRepo).find(Boolean)
   if (gh) return { repo: gh, url: `https://github.com/${gh}` }
-  const pkg = args.find(a => !a.startsWith('-') && /^(@[\w.-]+\/)?[\w.-]+(@[\w.^~-]+)?$/.test(a))
-  if (!pkg) return { label: cmd }
+  const isNode = cmd === 'npx' || cmd === 'bunx' || cmd === 'pnpm' || cmd === 'npm' || cmd === 'yarn'
+  const isPython = cmd === 'uvx' || cmd === 'pipx' || cmd === 'uv'
+  if (!isNode && !isPython) return { label: cmd }
+  let pkg
+  for (const a of args) {
+    if (BARE_FLAGS.has(a) || RUNNER_WORDS.has(a) || /^--[\w-]+=/.test(a)) continue
+    if (!a.startsWith('-')) pkg = a
+    break
+  }
+  if (!pkg || !/^(@[\w.-]+\/)?[\w.-]+(@[\w.^~-]+)?$/.test(pkg)) return { label: cmd }
   const bare = pkg.replace(/(.)@[\w.^~-]+$/, '$1')
-  if (cmd === 'npx' || cmd === 'bunx' || cmd === 'pnpm' || cmd === 'npm') return { label: bare, url: `https://www.npmjs.com/package/${bare}` }
-  if (cmd === 'uvx' || cmd === 'pipx' || cmd === 'uv') return { label: bare, url: `https://pypi.org/project/${bare}/` }
-  return { label: cmd }
+  if (isNode) return { label: bare, url: `https://www.npmjs.com/package/${bare}` }
+  return { label: bare, url: `https://pypi.org/project/${bare}/` }
 }
 
 function addServer(name, server, source) {
   if (!server || typeof server !== 'object') return
-  const transport = server.type ?? (server.command ? 'stdio' : server.url ? 'http' : '?')
+  const transport = oneLine(typeof server.type === 'string' ? server.type : server.command ? 'stdio' : server.url ? 'http' : '?').slice(0, 20)
   let url
   let repo
   let detail = transport
@@ -275,14 +306,16 @@ function addServer(name, server, source) {
   add({ id: `connector:${source}:${name}`, kind: 'connector', name, description: detail, source, isOn: true, repo, url })
 }
 
-const claudeJson = (await readJson(path.join(home, '.claude.json'))) ?? {}
-for (const [n, s] of Object.entries(claudeJson.mcpServers ?? {})) addServer(n, s, 'user')
-const proj = claudeJson.projects?.[cwd] ?? claudeJson.projects?.[cwd.replace(/\\/g, '/')]
-for (const [n, s] of Object.entries(proj?.mcpServers ?? {})) addServer(n, s, 'project')
-for (const [n, s] of Object.entries((await readJson(path.join(cwd, '.mcp.json')))?.mcpServers ?? {})) addServer(n, s, '.mcp.json')
+const claudeJson = record((await readJson(path.join(home, '.claude.json'))) ?? (await readJson(path.join(claude, '.claude.json'))))
+for (const [n, s] of Object.entries(record(claudeJson.mcpServers))) addServer(n, s, 'user')
+// Claude Code keys projects by path; on Windows the slashes may point either way.
+const projects = record(claudeJson.projects)
+const proj = projects[cwd] ?? projects[cwd.replace(/\\/g, '/')] ?? projects[cwd.replace(/\//g, '\\')]
+for (const [n, s] of Object.entries(record(proj?.mcpServers))) addServer(n, s, 'project')
+for (const [n, s] of Object.entries(record((await readJson(path.join(cwd, '.mcp.json')))?.mcpServers))) addServer(n, s, '.mcp.json')
 for (const p of pluginDirs) {
   const mcp = await readJson(path.join(p.dir, '.mcp.json'))
-  for (const [n, s] of Object.entries(mcp?.mcpServers ?? mcp ?? {})) {
+  for (const [n, s] of Object.entries(record(mcp?.mcpServers ?? mcp))) {
     if (s && typeof s === 'object' && (s.command || s.url)) addServer(n, s, `plugin ${p.name}`)
   }
 }

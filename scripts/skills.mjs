@@ -10,6 +10,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 const home = os.homedir()
+const claude = process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(home, '.claude')
 const cwd = process.argv[2] || process.cwd()
 const query = process.argv.slice(3).join(' ').trim()
 const CACHE = path.join(os.tmpdir(), 'agent-hub-skills.json')
@@ -82,9 +83,9 @@ async function skillsIn(root, source, depth = 1) {
 
 async function buildIndex() {
   const groups = await Promise.all([
-    skillsIn(path.join(home, '.claude', 'skills'), 'installed'),
+    skillsIn(path.join(claude, 'skills'), 'installed'),
     skillsIn(path.join(cwd, '.claude', 'skills'), 'project'),
-    skillsIn(path.join(home, '.claude', 'plugins', 'cache'), 'plugin', 6),
+    skillsIn(path.join(claude, 'plugins', 'cache'), 'plugin', 6),
     skillsIn(path.join(home, 'claude-skills-archive'), 'archived'),
   ])
   const seen = new Set()
@@ -104,7 +105,7 @@ async function index() {
     const st = await fs.stat(CACHE)
     if (Date.now() - st.mtimeMs < CACHE_MS) {
       const cached = JSON.parse(await fs.readFile(CACHE, 'utf8'))
-      if (cached.cwd === cwd) return cached.skills
+      if (cached?.cwd === cwd && Array.isArray(cached.skills)) return cached.skills
     }
   } catch {}
   const skills = await buildIndex()
@@ -185,7 +186,12 @@ function rank(skills, q) {
 // With AGENT_HUB_EMBED set ({provider, baseUrl, model}), a local embedding
 // model ranks skills by meaning too. Any failure falls back to keywords.
 async function semantic(skills, q, keyword) {
-  const cfg = process.env.AGENT_HUB_EMBED ? JSON.parse(process.env.AGENT_HUB_EMBED) : null
+  let cfg = null
+  try {
+    cfg = process.env.AGENT_HUB_EMBED ? JSON.parse(process.env.AGENT_HUB_EMBED) : null
+  } catch {
+    // a broken setting means keywords only
+  }
   if (!cfg?.model) return keyword.slice(0, 10)
   try {
     const { skills: rankByMeaning } = await import('./local-ai.mjs')

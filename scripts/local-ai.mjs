@@ -17,6 +17,7 @@ const LONG_TIMEOUT_MS = 60_000
 
 function localBase(raw) {
   const u = new URL(raw)
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('only http addresses are allowed')
   if (!['localhost', '127.0.0.1', '[::1]', '::1'].includes(u.hostname)) {
     throw new Error(`only localhost servers are allowed, not ${u.hostname}`)
   }
@@ -33,6 +34,8 @@ async function call(url, body, ms) {
       method: body ? 'POST' : 'GET',
       headers: body ? { 'content-type': 'application/json' } : undefined,
       body: body ? JSON.stringify(body) : undefined,
+      // A local server may not pass the request on to another address.
+      redirect: 'error',
       signal: ctl.signal,
     })
     if (!res.ok) throw new Error(`${res.status} ${res.statusText}`)
