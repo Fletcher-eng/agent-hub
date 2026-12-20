@@ -1,8 +1,18 @@
 {
   "name": "agent-hub",
-  "version": "0.2.0",
+  "displayName": "Agent Hub",
+  "version": "0.3.0",
   "description": "Mission control for Claude Code: see every session and agent in one pane, hand plans from a planning agent to a building agent, route easy jobs to cheaper models, track your tokens, and browse your skills, plugins and MCP connectors with GitHub links and search",
+  "author": {
+    "name": "Agent Hub contributors",
+    "url": "https://github.com/Fletcher-eng/agent-hub"
+  },
+  "homepage": "https://github.com/Fletcher-eng/agent-hub#readme",
+  "repository": "https://github.com/Fletcher-eng/agent-hub",
   "license": "MIT",
   "keywords": ["claude-code", "claude-code-plugin", "mod", "dashboard", "agents", "model-routing", "skills", "mcp", "github"],
+  "network": {
+    "hosts": ["localhost", "127.0.0.1", "api.github.com"]
+  },
   "types": "./types/index.d.ts"
 }

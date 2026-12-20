@@ -20,10 +20,12 @@ import {
   sumDays,
   tokensOfFamilies,
 } from '../hooks/tokens.ts'
+import { claudeDir, desktopSessionsDir, positiveInt, projectLabel } from '../hooks/transcript.ts'
 
-const CTX_LIMIT = Number(process.argv[2] ?? 150_000)
+const CTX_LIMIT = positiveInt(process.argv[2], 150_000)
 const home = os.homedir()
-const projectsDir = path.join(home, '.claude', 'projects')
+const configDir = claudeDir(home, process.env, path.sep)
+const projectsDir = path.join(configDir, 'projects')
 const cacheFile = path.join(os.tmpdir(), 'agent-hub-tokens-v1.json')
 const now = Date.now()
 const DAY = 86400_000
@@ -39,7 +41,7 @@ const from30 = dayKey(now - 29 * DAY)
 
 async function desktopTitles() {
   const map = new Map()
-  const root = path.join(process.env.APPDATA ?? path.join(home, 'AppData', 'Roaming'), 'Claude', 'claude-code-sessions')
+  const root = desktopSessionsDir(process.platform, home, process.env)
   const walk = async (dir, depth) => {
     let entries = []
     try {
@@ -53,7 +55,7 @@ async function desktopTitles() {
       else if (e.name.startsWith('local_') && e.name.endsWith('.json')) {
         try {
           const j = JSON.parse(await fs.readFile(p, 'utf8'))
-          if (j.cliSessionId && j.title) map.set(j.cliSessionId, j.title)
+          if (j && typeof j.cliSessionId === 'string' && typeof j.title === 'string' && j.title) map.set(j.cliSessionId, j.title)
         } catch {}
       }
     }
@@ -132,7 +134,7 @@ async function listFiles() {
 
 async function skillNames() {
   try {
-    return (await fs.readdir(path.join(home, '.claude', 'skills'), { withFileTypes: true }))
+    return (await fs.readdir(path.join(configDir, 'skills'), { withFileTypes: true }))
       .filter(e => e.isDirectory() || e.isSymbolicLink())
       .map(e => e.name)
   } catch {
@@ -140,10 +142,27 @@ async function skillNames() {
   }
 }
 
+// A cache entry from an older version, or one a crash cut short, is read again from the start.
+const isRecord = v => Boolean(v) && typeof v === 'object' && !Array.isArray(v)
+function isUsable(entry) {
+  const s = entry?.state
+  return (
+    isRecord(entry) &&
+    Number.isFinite(entry.size) &&
+    Number.isFinite(entry.offset) &&
+    typeof entry.rest === 'string' &&
+    isRecord(s) &&
+    isRecord(s.days) &&
+    isRecord(s.reads) &&
+    isRecord(s.skills)
+  )
+}
+
 async function main() {
   let cache = {}
   try {
-    cache = JSON.parse(await fs.readFile(cacheFile, 'utf8'))
+    const stored = JSON.parse(await fs.readFile(cacheFile, 'utf8'))
+    if (stored && typeof stored === 'object' && !Array.isArray(stored)) cache = stored
   } catch {}
 
   const titles = await desktopTitles()
@@ -164,7 +183,7 @@ async function main() {
     if (st.mtimeMs < now - 31 * DAY) continue
     let entry = cache[f.file]
     // A file that shrank was rewritten: start it over.
-    if (!entry || entry.size > st.size || !entry.state) {
+    if (!isUsable(entry) || entry.size > st.size) {
       entry = { size: 0, mtime: 0, offset: 0, rest: '', state: newFileState() }
     }
     if (entry.size !== st.size || entry.mtime !== st.mtimeMs) {
@@ -191,7 +210,7 @@ async function main() {
     const by30 = sumDays(s.days, from30)
     const tokens30 = tokensOfFamilies(by30)
     if (tokens30 === 0) continue
-    const proj = f.proj.replace(/^C--Users-[^-]+-?/, '').replace(/-/g, ' ') || 'home'
+    const proj = projectLabel(f.proj)
     const parentTitle = titles.get(f.parent) ?? ''
     const row = {
       id: f.id,
@@ -217,7 +236,8 @@ async function main() {
     }
   }
 
-  await fs.writeFile(cacheFile, JSON.stringify(next)).catch(() => {})
+  // The cache holds file paths and totals, never message text. Owner-only all the same.
+  await fs.writeFile(cacheFile, JSON.stringify(next), { mode: 0o600 }).catch(() => {})
 
   report.sort((a, b) => b.tokens30 - a.tokens30)
   const recent = report.filter(r => !r.isSubagent && now - r.lastAt < 7 * DAY)

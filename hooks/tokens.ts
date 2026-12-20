@@ -359,13 +359,27 @@ export function predictSpawn(
   }
 }
 
+/** The hours most of a day's work falls between, on a 24-hour clock. Edit to fit yours. */
+export const WORK_HOURS = { start: 8, end: 23 }
+
 /**
  * How much of today's spending is already behind us, from 0 to 1. The forecast
  * divides today's spend by this to get a pace, so it decides how fast the
  * forecast trusts today over the 7-day average.
+ *
+ * Tokens are spent while someone is at the keyboard, not evenly round the
+ * clock, so the day is counted across the working hours alone: nothing is
+ * behind us before they start, all of it after they end. A window that runs
+ * past midnight (start 20, end 4) gives the calendar day two stretches, the
+ * small hours and the evening, and both are counted.
  */
-export function activeDayFraction(now: Date): number {
-  // TODO(human): replace the clock-time fraction below with one that fits
-  // when you actually work. Until then, 10 am counts as 42 % of the day.
-  return (now.getHours() * 60 + now.getMinutes()) / 1440
+export function activeDayFraction(now: Date, hours: { start: number; end: number } = WORK_HOURS): number {
+  const minute = now.getHours() * 60 + now.getMinutes()
+  const at = (h: number) => Math.min(24, Math.max(0, Number.isFinite(h) ? h : 0)) * 60
+  const start = at(hours.start)
+  const end = at(hours.end)
+  if (start === end) return minute / 1440
+  if (start < end) return Math.min(1, Math.max(0, (minute - start) / (end - start)))
+  const worked = Math.min(minute, end) + Math.max(0, minute - start)
+  return worked / (end + 1440 - start)
 }
