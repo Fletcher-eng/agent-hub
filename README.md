@@ -8,13 +8,43 @@ I built it because I wanted Claude Code to feel like one workspace rather than a
 
 ## Get it running
 
-Agent Hub needs Claude Code and Node.js on your PATH. Until the marketplace line is published, load it from the folder:
+Agent Hub needs a recent Claude Code (the terminal app or the desktop app's Code tab) and Node.js 22.18 or newer on your PATH. Check yours with `node --version`.
 
-```bash
-claude --plugin-dir /path/to/agent-hub
+Inside Claude Code, one line adds this repo as a marketplace and installs the mod:
+
+```text
+/plugin install agent-hub --marketplace Fletcher-eng/agent-hub
 ```
 
-Then type `/hub`. The pane opens beside the chat, and the keys 1 to 9 jump between its tabs.
+That line needs Claude Code 2.1.275 or later. On an older version, or if you like to see each step, do it in two:
+
+```text
+/plugin marketplace add Fletcher-eng/agent-hub
+/plugin install agent-hub@agent-hub
+```
+
+The same thing works from your shell, without opening a session (Claude Code 2.1.292 or later):
+
+```bash
+claude plugin install agent-hub --marketplace Fletcher-eng/agent-hub
+```
+
+Then type `/hub`. The pane opens beside the chat, and the keys 1 to 9 jump between its tabs. On the desktop app it starts out as a small widget that shows the counts alone (sessions live, agents working, handoffs and tokens today), and `/hub` opens the full pane.
+
+To get a newer version later, run `claude plugin update agent-hub@agent-hub` in your shell, or pick Update now on the Installed tab of `/plugin`.
+
+### Run it from a folder instead
+
+If you would rather not install anything, or you want to change the code, clone the repo and load it for one session:
+
+```bash
+git clone https://github.com/Fletcher-eng/agent-hub
+claude --plugin-dir ./agent-hub
+```
+
+### If something looks empty
+
+The pane says why when a scan fails. The two causes I'd check first are an old Node.js (the scanners need 22.18 or newer, and the pane tells you so) and mods being turned off by a setting or by your organisation's policy, in which case `/hub` never appears. `claude plugin list` in your shell shows whether Agent Hub is installed and enabled.
 
 ## What you get
 
@@ -56,7 +86,7 @@ Your `/btw` side questions in one place. Claude Code doesn't save their answers,
 An honest look at where your tokens go. Agent Hub adds up the usage in every transcript, counting each response once, and caches the totals so a refresh takes about a third of a second after the first scan.
 
 - **Spend** for today, the last 7 days and the last 30 days, plus this session on its own.
-- **A forecast** of where today will land at your current pace, with a 14-day chart.
+- **A forecast** of where today will land at your current pace, with a 14-day chart. The pace is measured across working hours (8 in the morning to 11 at night unless you change `WORK_HOURS` in `hooks/tokens.ts`), so a busy morning doesn't read as a quiet day.
 - **A prediction before each subagent starts**, based on what similar runs cost on that model.
 - **Biggest spenders** by model and by session, and how much the Router saved you.
 - **Ways to cut it**, such as a cache that keeps breaking, huge tool results, files read over and over, an overgrown context, and skills you haven't used in a month (each one's description loads into every session).
@@ -96,13 +126,22 @@ If you run Ollama or LM Studio, Agent Hub can use it for small jobs and save you
 - It writes one-line summaries of active sessions and finished agents.
 - It takes text-only `/quick` jobs such as rewrites, summaries and name ideas. Anything that needs files or tools stays on Claude.
 
+## What it reads and where it goes
+
+Agent Hub is a local tool, and I wanted that to be something you can check and not just take on trust.
+
+- It reads the transcripts, settings and plugin records that Claude Code already keeps in its own folder on your computer. Nothing it reads there is uploaded anywhere, and Agent Hub has no server, no account and no telemetry of its own.
+- A broken or half written transcript line is skipped, a missing folder shows as an empty list, and a huge transcript is read at its start and end only. If a scan fails, the pane says so and Claude Code carries on as usual.
+- Three things can leave the pane, and each is yours to switch off. The Haiku check sends the first part of a subagent's brief through your own Claude Code connection, the same place that brief was going anyway (Router tab). A GitHub search sends the words you typed to GitHub through the `gh` CLI. A local model, if you turn one on, is sent text at a localhost address and nowhere else.
+- Token totals are cached in your temp folder so a refresh is quick. That file holds file paths and numbers, never message text.
+
 ## Commands
 
 `/hub`, `/pipeline <task>`, `/quick <task>`, `/find-skills <task>`, `/tokens` and `/library [search words]`.
 
 ## For contributors
 
-The pane lives in `hooks/register.tsx`, with the logic for each tab in its own file under `hooks/` and the scanners in `scripts/`. Run the tests with `claude plugin test .` and check the mod with `claude plugin validate .`. Ideas, bug reports and pull requests are very welcome.
+The pane lives in `hooks/register.tsx`, with the logic for each tab in its own file under `hooks/` and the scanners in `scripts/`. The scanners import the plain TypeScript files beside the pane (`hooks/transcript.ts`, `hooks/tokens.ts`, `hooks/connectors.ts`), which is why Node.js has to be new enough to run TypeScript as it is. Run the tests with `claude plugin test .` and check the mod with `claude plugin validate .`. `docs/STATUS.md` lists every feature with what has been checked and how. Ideas, bug reports and pull requests are very welcome.
 
 ## License
 
