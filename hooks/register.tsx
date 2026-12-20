@@ -694,9 +694,9 @@ async function advanceLinks($: $, agentId: string, answer: string, isOk: boolean
   }
 }
 
-/** A command that throws still answers, with the reason, instead of going quiet. */
-const commandFailed = (name: string) => (_: $, __: unknown, next: { error?: { kind?: string; message?: string } }) => ({
-  text: `Agent Hub: /${name} did not finish (${clip(String(next?.error?.message ?? next?.error?.kind ?? 'unknown reason'), 120)}). The rest of Claude Code is unaffected.`,
+/** What a command says when its hook threw: the reason, instead of going quiet. */
+const commandFailed = (name: string, error: { kind?: string; message?: string } | undefined) => ({
+  text: `Agent Hub: /${name} did not finish (${clip(String(error?.message ?? error?.kind ?? 'unknown reason'), 120)}). The rest of Claude Code is unaffected.`,
 })
 
 const AGENT_ALIASES: Record<string, string> = {
@@ -1860,23 +1860,29 @@ export const register: Register = on => {
     const storedLib = await saved('libConfig')
     if (storedLib !== undefined) await update($, libConfigAtom, () => normalizeLibConfig(storedLib))
 
-    // One refused name (say, a built-in that appears later) must not stop the rest.
-    const commands = [
-      { name: 'tokens', description: 'See where your tokens went, where today is heading, and how to spend less' },
-      { name: 'hub', description: 'Open Agent Hub: every session and agent you have running, in one pane' },
-      { name: 'pipeline', description: 'Have a planning agent write the plan, then hand it straight to a building agent', argumentHint: '<task>' },
-      { name: 'quick', description: 'Run a small job on the cheapest model that can handle it', argumentHint: '<task>' },
-      { name: 'find-skills', description: 'Find the skills on your computer that best fit a task', argumentHint: '<task>' },
-      { name: 'library', description: 'Browse your skills, plugins and connectors with their GitHub links, or add words to search GitHub', argumentHint: '[search words]' },
-    ]
-    for (const c of commands) {
-      try {
-        await $.command.register(c)
-      } catch (err) {
-        const why = err instanceof Error ? err.message : String(err)
-        $.ui.toast(`Agent Hub: /${c.name} not added (${clip(why, 80)})`)
-      }
+    // One refused name (say, a built-in that appears later) must not stop the
+    // rest. Each name is written out at its call, where the validator reads it.
+    const refused = (name: string) => (err: unknown) => {
+      $.ui.toast(`Agent Hub: /${name} not added (${clip(err instanceof Error ? err.message : String(err), 80)})`)
     }
+    await $.command
+      .register({ name: 'tokens', description: 'See where your tokens went, where today is heading, and how to spend less' })
+      .catch(refused('tokens'))
+    await $.command
+      .register({ name: 'hub', description: 'Open Agent Hub: every session and agent you have running, in one pane' })
+      .catch(refused('hub'))
+    await $.command
+      .register({ name: 'pipeline', description: 'Have a planning agent write the plan, then hand it straight to a building agent', argumentHint: '<task>' })
+      .catch(refused('pipeline'))
+    await $.command
+      .register({ name: 'quick', description: 'Run a small job on the cheapest model that can handle it', argumentHint: '<task>' })
+      .catch(refused('quick'))
+    await $.command
+      .register({ name: 'find-skills', description: 'Find the skills on your computer that best fit a task', argumentHint: '<task>' })
+      .catch(refused('find-skills'))
+    await $.command
+      .register({ name: 'library', description: 'Browse your skills, plugins and connectors with their GitHub links, or add words to search GitHub', argumentHint: '[search words]' })
+      .catch(refused('library'))
     await $.tool
       .register({
         name: 'handoff',
@@ -1927,7 +1933,7 @@ export const register: Register = on => {
     await $.ui.open({ id: PANE, title: TITLE })
     void scan($)
     return { text: 'Agent Hub opened.' }
-  }).catch(commandFailed('hub'))
+  }).catch((_, __, next) => commandFailed('hub', next.error))
 
   on('command.run', { command: 'tokens' }, async $ => {
     await update($, tabAtom, () => 'tokens')
@@ -1939,7 +1945,7 @@ export const register: Register = on => {
     return {
       text: `Today ${fmtTokens(f.todayTokens)} tokens (${fmtUsd(f.todayUsd)} est.), heading for ${fmtTokens(f.endOfDayTokens)} (${fmtUsd(f.endOfDayUsd)}). Next 30 days at this rate: ${fmtUsd(f.next30Usd)}. ${t.findings.length} ways to cut it are on the Tokens tab.`,
     }
-  }).catch(commandFailed('tokens'))
+  }).catch((_, __, next) => commandFailed('tokens', next.error))
 
   on('command.run', { command: 'pipeline' }, async ($, e) => {
     const task = e.args.trim()
@@ -1947,7 +1953,7 @@ export const register: Register = on => {
     await update($, tabAtom, () => 'links')
     await $.ui.open({ id: PANE, title: TITLE })
     return { text: await startPipeline($, task) }
-  }).catch(commandFailed('pipeline'))
+  }).catch((_, __, next) => commandFailed('pipeline', next.error))
 
   on('command.run', { command: 'quick' }, async ($, e) => {
     const task = e.args.trim()
@@ -1961,7 +1967,7 @@ export const register: Register = on => {
           ? `Not started: ${res.deny}`
           : `Started on ${shortModel(res.model)}. The Agent Hub pane shows its progress.`,
     }
-  }).catch(commandFailed('quick'))
+  }).catch((_, __, next) => commandFailed('quick', next.error))
 
   on('command.run', { command: 'library' }, async ($, e) =>
     libraryCommand($, e.args.trim()).catch(err => ({
@@ -1982,7 +1988,7 @@ export const register: Register = on => {
         ? `Skills that fit: ${top.map(m => (m.source === 'archived' ? `${m.name} (archived)` : `/${m.name}`)).join(', ')}`
         : 'No skill matches those words.',
     }
-  }).catch(commandFailed('find-skills'))
+  }).catch((_, __, next) => commandFailed('find-skills', next.error))
 
   // /btw side questions: catch this session's, with the answer when the
   // command hands one back.
