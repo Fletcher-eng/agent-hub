@@ -1118,7 +1118,7 @@ export async function drawPane($: $, e: RenderInput<'Pane'>, act: PaneActions) {
             `r-${a.id}`,
             a.status,
             a.description || a.type,
-            `${shortModel(a.model)} · ${ago(a.lastAt)}`,
+            [shortModel(a.model), ago(a.lastAt)].filter(Boolean).join(' · '),
             meta(`${a.type} in “${clip(a.session, 40)}”`),
           ),
         ))}

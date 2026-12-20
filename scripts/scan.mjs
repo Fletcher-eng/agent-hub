@@ -125,6 +125,7 @@ async function subagentsOf(sessionDir) {
     } catch {
       continue
     }
+    if (!stat.isFile()) continue
     let meta = {}
     try {
       const parsed = JSON.parse(await fs.readFile(path.join(dir, `agent-${id}.meta.json`), 'utf8'))
@@ -189,6 +190,8 @@ async function main() {
       const file = path.join(projectsDir, p, f)
       try {
         const st = await fs.stat(file)
+        // A folder that happens to end in .jsonl, or a transcript with nothing in it yet, is no session.
+        if (!st.isFile() || st.size === 0) continue
         if (now - st.mtimeMs > MAX_AGE_MS) continue
         files.push({ project: p, file, id: f.slice(0, -6), mtimeMs: st.mtimeMs, size: st.size })
       } catch {}
