@@ -36,7 +36,7 @@ import type { Service } from './services'
 import type { HubGhSearch, HubLibConfig, HubLibrary } from '../types'
 import { DEFAULT_LIB_CONFIG, connectorsInUse, githubSearchArgs, linkItems, normalizeLibConfig, parseGithub } from './library'
 import { libraryTab } from './library-view'
-import { ago, clip, folderOf, newId, shortModel } from './state'
+import { ago, cleanScan, clip, folderOf, newId, scriptJson, shortModel } from './state'
 import {
   BASE_URLS,
   DEFAULT_LOCAL,
@@ -123,9 +123,12 @@ const libExpandedAtom = atom({ plugin: 'agent-hub', key: 'libExpanded' } as cons
 async function scanLibrary($: $) {
   try {
     const run = await $.process.run(['node', `${$.plugin.root}/scripts/library.mjs`, sessionCwd], { timeoutMs: 60_000 })
-    const data = JSON.parse(run.stdout) as Partial<HubLibrary>
+    const data = scriptJson(run) as Partial<HubLibrary> | null
     if (!Array.isArray(data?.items)) throw new Error('the scan printed no list')
-    await update($, libraryAtom, () => ({ at: Number(data.at) || Date.now(), items: data.items! }))
+    const items = data.items.filter(i => i && typeof i.id === 'string' && typeof i.kind === 'string' && typeof i.name === 'string')
+    // A scan that stopped part way still shows what it found, with the reason.
+    const error = typeof data.error === 'string' && data.error ? `library scan stopped early: ${clip(data.error, 160)}` : undefined
+    await update($, libraryAtom, () => ({ at: Number(data.at) || Date.now(), items, ...(error ? { error } : {}) }))
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
     await update($, libraryAtom, prev => ({ at: Date.now(), items: prev?.items ?? [], error: `library scan failed: ${clip(message, 160)}` }))
@@ -190,7 +193,7 @@ async function scan($: $) {
     const run = await $.process.run(['node', `${$.plugin.root}/scripts/scan.mjs`, '40', '14'], {
       timeoutMs: 60_000,
     })
-    const data = JSON.parse(run.stdout) as HubScan
+    const data = cleanScan(scriptJson(run))
     await update($, scanAtom, () => data)
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
@@ -250,12 +253,12 @@ async function recommendSkills($: $, query: string, isSearch: boolean) {
         .catch(() => undefined)
     }
     run ??= await $.process.run(args, { timeoutMs: 30_000 })
-    const out = JSON.parse(run.stdout) as Omit<HubSkills, 'at' | 'isSearch'>
+    const out = (scriptJson(run) ?? {}) as Partial<Omit<HubSkills, 'at' | 'isSearch'>>
     await update($, skillsAtom, () => ({
-      count: out.count ?? 0,
-      bySource: out.bySource ?? {},
+      count: Number(out.count) || 0,
+      bySource: out.bySource && typeof out.bySource === 'object' ? out.bySource : {},
       query,
-      matches: out.matches ?? [],
+      matches: Array.isArray(out.matches) ? out.matches.filter(m => m && typeof m.name === 'string') : [],
       at: Date.now(),
       isSearch,
       error: out.error,
@@ -285,7 +288,7 @@ async function scanTokens($: $) {
     const run = await $.process.run(['node', `${$.plugin.root}/scripts/tokens.mjs`, String(reduce.compactAt)], {
       timeoutMs: 300_000,
     })
-    const raw = JSON.parse(run.stdout) as Partial<HubTokens>
+    const raw = scriptJson(run) as Partial<HubTokens> | null
     if (!raw || typeof raw.days !== 'object' || raw.days === null || !Array.isArray(raw.files)) {
       throw new Error(raw?.error ?? 'the token scan printed something else')
     }
@@ -293,10 +296,10 @@ async function scanTokens($: $) {
       scannedAt: raw.scannedAt ?? Date.now(),
       days: raw.days,
       files: raw.files,
-      agents: raw.agents ?? {},
-      findings: raw.findings ?? [],
-      unusedSkills: raw.unusedSkills ?? [],
-      skillCount: raw.skillCount ?? 0,
+      agents: raw.agents && typeof raw.agents === 'object' ? raw.agents : {},
+      findings: Array.isArray(raw.findings) ? raw.findings : [],
+      unusedSkills: Array.isArray(raw.unusedSkills) ? raw.unusedSkills : [],
+      skillCount: Number(raw.skillCount) || 0,
       error: raw.error,
     }
     await update($, tokensAtom, () => data)
@@ -690,6 +693,11 @@ async function advanceLinks($: $, agentId: string, answer: string, isOk: boolean
     void $.ui.notify(`${link.to} ${isOk ? 'finished' : 'stopped'}: ${clip(link.task, 80)}`, { title: TITLE }).catch(() => {})
   }
 }
+
+/** A command that throws still answers, with the reason, instead of going quiet. */
+const commandFailed = (name: string) => (_: $, __: unknown, next: { error?: { kind?: string; message?: string } }) => ({
+  text: `Agent Hub: /${name} did not finish (${clip(String(next?.error?.message ?? next?.error?.kind ?? 'unknown reason'), 120)}). The rest of Claude Code is unaffected.`,
+})
 
 const AGENT_ALIASES: Record<string, string> = {
   builder: 'agent-hub:builder',
@@ -1837,22 +1845,24 @@ export async function drawPane($: $, e: RenderInput<'Pane'>, act: PaneActions) {
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     sessionCwd = e.cwd
-    const stored = await $.store.get('routerOn')
+    // A setting that cannot be read falls back to its default; the session still starts.
+    const saved = (key: string) => $.store.get(key).catch(() => undefined)
+    const stored = await saved('routerOn')
     if (typeof stored === 'boolean') await update($, routerOnAtom, () => stored)
-    const storedConfig = await $.store.get('routeConfig')
+    const storedConfig = await saved('routeConfig')
     if (storedConfig !== undefined) await update($, routeConfigAtom, () => normalizeConfig(storedConfig))
-    const storedReduce = await $.store.get('reduceConfig')
+    const storedReduce = await saved('reduceConfig')
     if (storedReduce !== undefined) await update($, reduceAtom, () => normalizeReduce(storedReduce))
-    const storedStyle = await $.store.get('styleConfig')
+    const storedStyle = await saved('styleConfig')
     if (storedStyle !== undefined) await update($, styleAtom, () => normalizeStyle(storedStyle))
-    const storedLocal = await $.store.get('localConfig')
+    const storedLocal = await saved('localConfig')
     if (storedLocal !== undefined) await update($, localAtom, () => normalizeLocal(storedLocal))
-    const storedLib = await $.store.get('libConfig')
+    const storedLib = await saved('libConfig')
     if (storedLib !== undefined) await update($, libConfigAtom, () => normalizeLibConfig(storedLib))
-    await $.command.register({ name: 'tokens', description: 'See where your tokens went, where today is heading, and how to spend less' })
 
     // One refused name (say, a built-in that appears later) must not stop the rest.
     const commands = [
+      { name: 'tokens', description: 'See where your tokens went, where today is heading, and how to spend less' },
       { name: 'hub', description: 'Open Agent Hub: every session and agent you have running, in one pane' },
       { name: 'pipeline', description: 'Have a planning agent write the plan, then hand it straight to a building agent', argumentHint: '<task>' },
       { name: 'quick', description: 'Run a small job on the cheapest model that can handle it', argumentHint: '<task>' },
@@ -1867,29 +1877,33 @@ export const register: Register = on => {
         $.ui.toast(`Agent Hub: /${c.name} not added (${clip(why, 80)})`)
       }
     }
-    await $.tool.register({
-      name: 'handoff',
-      description:
-        'Hand work and files from one agent to another. Use it when a planning step is done and a building agent ' +
-        'should take over, or to pass any finished files to a fresh agent. The target runs in the background and the ' +
-        'Agent Hub pane tracks it. `to` is "builder", "planner", "pipeline" (a planner writes a plan file, then a ' +
-        'builder is handed the plan automatically) or any agent type name.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          to: { type: 'string', description: 'builder, planner, pipeline, or an agent type such as general-purpose' },
-          brief: { type: 'string', description: 'What the receiving agent should do with the files' },
-          files: { type: 'array', items: { type: 'string' }, description: 'Absolute paths the receiver must read' },
+    await $.tool
+      .register({
+        name: 'handoff',
+        description:
+          'Hand work and files from one agent to another. Use it when a planning step is done and a building agent ' +
+          'should take over, or to pass any finished files to a fresh agent. The target runs in the background and the ' +
+          'Agent Hub pane tracks it. `to` is "builder", "planner", "pipeline" (a planner writes a plan file, then a ' +
+          'builder is handed the plan automatically) or any agent type name.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            to: { type: 'string', description: 'builder, planner, pipeline, or an agent type such as general-purpose' },
+            brief: { type: 'string', description: 'What the receiving agent should do with the files' },
+            files: { type: 'array', items: { type: 'string' }, description: 'Absolute paths the receiver must read' },
+          },
+          required: ['to', 'brief'],
         },
-        required: ['to', 'brief'],
-      },
-      isDeferred: false,
-    })
+        isDeferred: false,
+      })
+      .catch(err => {
+        $.ui.toast(`Agent Hub: the handoff tool was not added (${clip(err instanceof Error ? err.message : String(err), 80)})`)
+      })
     await registerAgents($).catch(() => {})
 
     // Starts minimized on the desktop app (a widget, in a corner or the session
     // rail); the terminal and VS Code have no widgets and open it as usual.
-    void $.ui.open({ id: PANE, title: TITLE, placement: 'widget' })
+    void $.ui.open({ id: PANE, title: TITLE, placement: 'widget' }).catch(() => {})
     void scan($)
     void scanTokens($)
     void scanLibrary($)
@@ -1913,7 +1927,7 @@ export const register: Register = on => {
     await $.ui.open({ id: PANE, title: TITLE })
     void scan($)
     return { text: 'Agent Hub opened.' }
-  })
+  }).catch(commandFailed('hub'))
 
   on('command.run', { command: 'tokens' }, async $ => {
     await update($, tabAtom, () => 'tokens')
@@ -1925,7 +1939,7 @@ export const register: Register = on => {
     return {
       text: `Today ${fmtTokens(f.todayTokens)} tokens (${fmtUsd(f.todayUsd)} est.), heading for ${fmtTokens(f.endOfDayTokens)} (${fmtUsd(f.endOfDayUsd)}). Next 30 days at this rate: ${fmtUsd(f.next30Usd)}. ${t.findings.length} ways to cut it are on the Tokens tab.`,
     }
-  })
+  }).catch(commandFailed('tokens'))
 
   on('command.run', { command: 'pipeline' }, async ($, e) => {
     const task = e.args.trim()
@@ -1933,7 +1947,7 @@ export const register: Register = on => {
     await update($, tabAtom, () => 'links')
     await $.ui.open({ id: PANE, title: TITLE })
     return { text: await startPipeline($, task) }
-  })
+  }).catch(commandFailed('pipeline'))
 
   on('command.run', { command: 'quick' }, async ($, e) => {
     const task = e.args.trim()
@@ -1947,7 +1961,7 @@ export const register: Register = on => {
           ? `Not started: ${res.deny}`
           : `Started on ${shortModel(res.model)}. The Agent Hub pane shows its progress.`,
     }
-  })
+  }).catch(commandFailed('quick'))
 
   on('command.run', { command: 'library' }, async ($, e) =>
     libraryCommand($, e.args.trim()).catch(err => ({
@@ -1968,7 +1982,7 @@ export const register: Register = on => {
         ? `Skills that fit: ${top.map(m => (m.source === 'archived' ? `${m.name} (archived)` : `/${m.name}`)).join(', ')}`
         : 'No skill matches those words.',
     }
-  })
+  }).catch(commandFailed('find-skills'))
 
   // /btw side questions: catch this session's, with the answer when the
   // command hands one back.
@@ -2089,6 +2103,10 @@ export const register: Register = on => {
         ? `Handoff refused: ${res.deny}`
         : `Handed off to ${to} (agent ${res.agentId}). It runs in the background; its result arrives when it finishes.`
     return { result: text, text }
+  }).catch((_, __, next) => {
+    // The agent that called the tool is told plainly, so it can carry on by itself.
+    const text = `Handoff did not start (${clip(String(next.error?.message ?? next.error?.kind ?? 'unknown reason'), 120)}). Nothing was handed over.`
+    return { result: text, text, isError: true }
   })
 
   // A reload drops the agent types this mod registered; put them back once
